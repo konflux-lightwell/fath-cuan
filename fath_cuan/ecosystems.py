@@ -121,8 +121,36 @@ def maven_base_version(version: str) -> str:
     return base
 
 
+_OSGI_RE = re.compile(r"^(\d+)(?:[.\-_]?(\d+))?(?:[.\-_]?(\d+))?(?:[.\-_]?(.+))?$")
+
+
+def osgi_version(version: str) -> str:
+    """The OSGi form PME/GME give a Maven version (their default ``versionOsgi=true``).
+
+    Pads to three numbers and joins the qualifier with ``.``, other separators
+    in the qualifier becoming ``-``: ``9.7`` -> ``9.7.0``, ``32.1.2-jre`` ->
+    ``32.1.2.jre``, ``1.0M10`` -> ``1.0.0.M10``, ``2.4.0-b180830.0359`` ->
+    ``2.4.0.b180830-0359``. A Lightwell build carries its upstream version in
+    this form, so stripping the ``rhlw`` suffix yields the OSGi form, which is
+    not always the version Maven Central publishes (LWLP-5842). Returns the
+    version unchanged when it doesn't start with a number.
+    """
+    m = _OSGI_RE.match(version)
+    if not m:
+        return version
+    major, minor, micro, qualifier = m.groups()
+    out = f"{major}.{minor or 0}.{micro or 0}"
+    return f"{out}.{re.sub(r'[^A-Za-z0-9_-]', '-', qualifier)}" if qualifier else out
+
+
 def maven_coordinate(primary_gav: str, upstream_version: str | None = None) -> Coordinate:
-    """Resolve a Maven GAV (+ optional explicit upstream version) to a Coordinate."""
+    """Resolve a Maven GAV (+ optional explicit upstream version) to a Coordinate.
+
+    Without *upstream_version* the base is the version without its ``rhlw``
+    suffix: the OSGi form of the upstream version (``20.0.0`` for ``20.0``,
+    ``32.1.2.jre`` for ``32.1.2-jre``). Callers that know the exact upstream
+    version, such as the PNC SBOM pedigree (:mod:`fath_cuan.sbom`), pass it.
+    """
     group_id, artifact_id, version = parse_gav(primary_gav)
     base = upstream_version if upstream_version else maven_base_version(version)
     name = f"{group_id}:{artifact_id}"

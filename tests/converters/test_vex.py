@@ -632,6 +632,33 @@ def test_extract_upstream_fix_picks_range_containing_base_version() -> None:
     assert _extract_upstream_fix([_CVE_RECORD], "Maven", name, "6.0.3") == ("", "")
 
 
+def test_extract_upstream_fix_needs_the_exact_base() -> None:
+    """A range introduced at the exact upstream release holds the SBOM base, not the OSGi form.
+
+    ``32.1.2.jre`` (the build version without its rhlw suffix) sorts below
+    ``32.1.2-jre``, so it misses a range introduced there (LWLP-5842).
+    """
+    from fath_cuan.converters.vex import _extract_upstream_fix
+
+    name = "com.google.guava:guava"
+    record = {
+        "id": "GHSA-0000-0000-0000",
+        "affected": [
+            {
+                "package": {"ecosystem": "Maven", "name": name},
+                "ranges": [
+                    {
+                        "type": "ECOSYSTEM",
+                        "events": [{"introduced": "32.1.2-jre"}, {"fixed": "33.0.0-jre"}],
+                    }
+                ],
+            }
+        ],
+    }
+    assert _extract_upstream_fix([record], "Maven", name, "32.1.2-jre") == (name, "33.0.0-jre")
+    assert _extract_upstream_fix([record], "Maven", name, "32.1.2.jre") == ("", "")
+
+
 def test_extract_upstream_fix_prefers_matching_package() -> None:
     """Ranges for the build's own package win over other packages."""
     from fath_cuan.converters.vex import _extract_upstream_fix

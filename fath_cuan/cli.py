@@ -14,7 +14,7 @@ from fath_cuan.io.reader import read_input
 from fath_cuan.io.writer import write_to_file, write_to_stdout
 from fath_cuan.jira.client import JiraClient
 from fath_cuan.oci import OciError, Registry, attach_build_index, fetch_build_index
-from fath_cuan.workflow import process_osv, process_vex
+from fath_cuan.workflow import process_osv, process_vex, with_sbom_upstream_version
 
 
 def _build_registry() -> Registry:
@@ -115,6 +115,15 @@ def main(verbose: int) -> None:
     is_flag=True,
     help="Redact embargoed OSIDB flaws to stubs (for public feeds).",
 )
+@click.option(
+    "--upstream-sbom",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help=(
+        "PNC CycloneDX SBOM of the primary module (Maven); its pedigree.ancestors "
+        "gives the upstream base version."
+    ),
+)
 def process(
     input: str,
     output_dir: Path,
@@ -125,10 +134,25 @@ def process(
     osidb: bool,
     osidb_url: str | None,
     redact_embargoed: bool,
+    upstream_sbom: Path | None,
 ) -> None:
     """Process INPUT JSON into OSV and/or VEX files."""
     source = None if input == "-" else input
     raw = read_input(source)
+    if upstream_sbom is not None:
+        try:
+            sbom = json.loads(upstream_sbom.read_text())
+        except (OSError, json.JSONDecodeError) as e:
+            raise click.ClickException(f"cannot read --upstream-sbom {upstream_sbom}: {e}") from e
+        raw, base = with_sbom_upstream_version(raw, sbom)
+        if base is None:
+            click.echo(
+                f"WARNING: no usable pedigree ancestor in {upstream_sbom}; "
+                "keeping the base from the index",
+                err=True,
+            )
+        else:
+            click.echo(f"Upstream base from the SBOM pedigree: {base}")
 
     osidb_client = None
     if osidb:

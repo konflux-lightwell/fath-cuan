@@ -260,9 +260,25 @@ def _nonoverlapping_introduced(
 
     The lowest branch (no siblings below it) keeps the fallback
     unchanged.
+
+    The scoped bound must sort below the advisory's own build. An exact
+    upstream base with a qualifier (``32.1.2-jre``, from the PNC SBOM
+    pedigree) sorts above its OSGi-form Lightwell build
+    (``32.1.2.jre-rhlw-00001``) in Maven order, so a range starting there
+    would be empty (LWLP-5842). The bound is then the build's version without
+    its ``rhlw`` suffix (``32.1.2.jre``, the base in OSGi form), which sorts
+    below every build of that line.
     """
     if not base_version:
         return fallback_introduced
+    if _version_cmp(base_version, current_fixed) >= 0:
+        try:
+            line_base = _base_version(current_fixed)
+        except ValueError:
+            return fallback_introduced
+        if _version_cmp(line_base, current_fixed) >= 0:
+            return fallback_introduced
+        base_version = line_base
 
     current_cves = set(cve_ids)
 
