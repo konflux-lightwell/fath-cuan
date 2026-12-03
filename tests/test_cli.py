@@ -697,7 +697,9 @@ class TestJiraFlag:
                 input=json.dumps(SAMPLE_INPUT_DATA),
             )
         assert result.exit_code == 0
-        assert "JIRA enrichment enabled" in result.output
+        # stderr: with --stdout, stdout carries only the OSV JSON.
+        assert "JIRA enrichment enabled" in result.stderr
+        assert json.loads(result.stdout)["id"] == "x_RHLW-CVE-2024-25710-1.0.0"
 
     @patch("fath_cuan.converters.osv._fetch_nvd", return_value=None)
     @patch("fath_cuan.converters.osv._fetch_upstream_osv", return_value=None)
@@ -713,6 +715,34 @@ class TestJiraFlag:
         )
         assert result.exit_code == 0
         mock_build.assert_called_once()
+
+
+class _AvailableOsidb:
+    """An OSIDB client that is reachable but knows no flaws."""
+
+    available = True
+
+    def __init__(self, base_url: str | None = None) -> None:
+        self.base_url = base_url
+
+    def get_flaw(self, vuln_id: str) -> None:
+        return None
+
+
+@patch("fath_cuan.converters.osv._fetch_nvd", return_value=None)
+@patch("fath_cuan.converters.osv._fetch_upstream_osv", return_value=None)
+@patch("fath_cuan.osidb.OsidbClient", _AvailableOsidb)
+def test_osidb_enabled_message_keeps_stdout_json(mock_osv: object, mock_nvd: object) -> None:
+    """--osidb --stdout: the status line goes to stderr, stdout stays a JSON document."""
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        ["process", "--osidb", "--stdout", "--format", "osv", "-"],
+        input=json.dumps(SAMPLE_INPUT_DATA),
+    )
+    assert result.exit_code == 0, result.output
+    assert "OSIDB enrichment enabled" in result.stderr
+    assert json.loads(result.stdout)["id"] == "x_RHLW-CVE-2024-25710-1.0.0"
 
 
 class TestVerbosity:

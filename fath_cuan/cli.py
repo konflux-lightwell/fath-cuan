@@ -161,7 +161,7 @@ def process(
 
         osidb_client = OsidbClient(base_url=osidb_url)
         if osidb_client.available:
-            click.echo("OSIDB enrichment enabled")
+            click.echo("OSIDB enrichment enabled", err=True)
         else:
             click.echo(
                 "WARNING: OSIDB unavailable — falling back to OSV/NVD",
@@ -172,7 +172,7 @@ def process(
     if jira:
         jira_client = _build_jira_client()
         if jira_client is not None:
-            click.echo("JIRA enrichment enabled")
+            click.echo("JIRA enrichment enabled", err=True)
         else:
             click.echo(
                 "WARNING: JIRA unavailable — set JIRA_TOKEN to enable",
