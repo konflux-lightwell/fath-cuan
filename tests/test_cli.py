@@ -33,12 +33,8 @@ def test_cli_process_osv_to_stdout(mock_osv: object, mock_nvd: object) -> None:
     assert data["id"] == "x_RHLW-CVE-2024-25710-1.0.0"
 
 
-@patch("fath_cuan.converters.osv._fetch_nvd", return_value=None)
-@patch("fath_cuan.converters.osv._fetch_upstream_osv", return_value=None)
-def test_cli_process_upstream_sbom_sets_base(
-    mock_osv: object, mock_nvd: object, tmp_path: Path
-) -> None:
-    """--upstream-sbom: the base comes from the SBOM pedigree (LWLP-5842)."""
+def _pedigree_sbom_file(tmp_path: Path) -> Path:
+    """A PNC-shaped SBOM for SAMPLE_INPUT_DATA's build whose pedigree names base 1.0."""
     sbom = {
         "bomFormat": "CycloneDX",
         "components": [
@@ -54,6 +50,16 @@ def test_cli_process_upstream_sbom_sets_base(
     }
     sbom_file = tmp_path / "artifact-1.0.0.rhlw-00001.bom.json"
     sbom_file.write_text(json.dumps(sbom))
+    return sbom_file
+
+
+@patch("fath_cuan.converters.osv._fetch_nvd", return_value=None)
+@patch("fath_cuan.converters.osv._fetch_upstream_osv", return_value=None)
+def test_cli_process_upstream_sbom_sets_base(
+    mock_osv: object, mock_nvd: object, tmp_path: Path
+) -> None:
+    """--upstream-sbom: the base comes from the SBOM pedigree (LWLP-5842)."""
+    sbom_file = _pedigree_sbom_file(tmp_path)
     runner = CliRunner()
     result = runner.invoke(
         main,
@@ -70,8 +76,26 @@ def test_cli_process_upstream_sbom_sets_base(
         input=json.dumps(SAMPLE_INPUT_DATA),
     )
     assert result.exit_code == 0, result.output
-    assert "Upstream base from the SBOM pedigree: 1.0" in result.output
+    assert "Upstream base from the SBOM pedigree: 1.0" in result.stderr
     assert (tmp_path / "x_RHLW-CVE-2024-25710-1.0.json").exists()
+
+
+@patch("fath_cuan.converters.osv._fetch_nvd", return_value=None)
+@patch("fath_cuan.converters.osv._fetch_upstream_osv", return_value=None)
+def test_cli_process_upstream_sbom_keeps_stdout_json(
+    mock_osv: object, mock_nvd: object, tmp_path: Path
+) -> None:
+    """With --stdout, the base message goes to stderr and stdout stays a JSON document."""
+    sbom_file = _pedigree_sbom_file(tmp_path)
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        ["process", "--stdout", "--format", "osv", "--upstream-sbom", str(sbom_file), "-"],
+        input=json.dumps(SAMPLE_INPUT_DATA),
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["id"] == "x_RHLW-CVE-2024-25710-1.0"
+    assert "Upstream base from the SBOM pedigree: 1.0" in result.stderr
 
 
 @patch("fath_cuan.converters.osv._fetch_nvd", return_value=None)

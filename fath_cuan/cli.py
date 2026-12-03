@@ -152,7 +152,8 @@ def process(
                 err=True,
             )
         else:
-            click.echo(f"Upstream base from the SBOM pedigree: {base}")
+            # stderr: with --stdout, stdout carries only the OSV/VEX JSON.
+            click.echo(f"Upstream base from the SBOM pedigree: {base}", err=True)
 
     osidb_client = None
     if osidb:
