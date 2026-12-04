@@ -30,6 +30,9 @@ from fath_cuan.ecosystems import (
     Coordinate,
     coordinate_from_purl,
     maven_coordinate,
+    module_upstream_version,
+    parse_gav,
+    parse_purl,
 )
 from fath_cuan.models.build_index import BuildIndex
 from fath_cuan.models.input import InputDocument
@@ -946,13 +949,17 @@ def convert_build_index(
 
         timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+    # The index's upstream version belongs to the primary; a module with a
+    # version of its own derives its base from that version.
     all_coords: list[Coordinate] = []
     for purl in bi.purls:
         try:
             c = coordinate_from_purl(
                 purl,
                 ecosystem=bi.ecosystem,
-                upstream_version=bi.version.upstream,
+                upstream_version=module_upstream_version(
+                    parse_purl(purl)[2], coord.version, bi.version.upstream
+                ),
             )
             all_coords.append(c)
         except ValueError:
@@ -988,7 +995,10 @@ def convert(
     all_coords: list[Coordinate] = []
     for gav in doc.gavs:
         try:
-            c = maven_coordinate(gav, doc.upstream_version)
+            c = maven_coordinate(
+                gav,
+                module_upstream_version(parse_gav(gav)[2], coord.version, doc.upstream_version),
+            )
             all_coords.append(c)
         except ValueError:
             logger.debug("Skipping unparseable gav %r", gav)

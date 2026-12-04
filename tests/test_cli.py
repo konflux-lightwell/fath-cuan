@@ -33,6 +33,71 @@ def test_cli_process_osv_to_stdout(mock_osv: object, mock_nvd: object) -> None:
     assert data["id"] == "x_RHLW-CVE-2024-25710-1.0.0"
 
 
+def _pedigree_sbom_file(tmp_path: Path) -> Path:
+    """A PNC-shaped SBOM for SAMPLE_INPUT_DATA's build whose pedigree names base 1.0."""
+    sbom = {
+        "bomFormat": "CycloneDX",
+        "components": [
+            {
+                "group": "org.example",
+                "name": "artifact",
+                "version": "1.0.0.rhlw-00001",
+                "pedigree": {
+                    "ancestors": [{"group": "org.example", "name": "artifact", "version": "1.0"}]
+                },
+            }
+        ],
+    }
+    sbom_file = tmp_path / "artifact-1.0.0.rhlw-00001.bom.json"
+    sbom_file.write_text(json.dumps(sbom))
+    return sbom_file
+
+
+@patch("fath_cuan.converters.osv._fetch_nvd", return_value=None)
+@patch("fath_cuan.converters.osv._fetch_upstream_osv", return_value=None)
+def test_cli_process_upstream_sbom_sets_base(
+    mock_osv: object, mock_nvd: object, tmp_path: Path
+) -> None:
+    """--upstream-sbom: the base comes from the SBOM pedigree (LWLP-5842)."""
+    sbom_file = _pedigree_sbom_file(tmp_path)
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        [
+            "process",
+            "--output-dir",
+            str(tmp_path),
+            "--format",
+            "osv",
+            "--upstream-sbom",
+            str(sbom_file),
+            "-",
+        ],
+        input=json.dumps(SAMPLE_INPUT_DATA),
+    )
+    assert result.exit_code == 0, result.output
+    assert "Upstream base from the SBOM pedigree: 1.0" in result.stderr
+    assert (tmp_path / "x_RHLW-CVE-2024-25710-1.0.json").exists()
+
+
+@patch("fath_cuan.converters.osv._fetch_nvd", return_value=None)
+@patch("fath_cuan.converters.osv._fetch_upstream_osv", return_value=None)
+def test_cli_process_upstream_sbom_keeps_stdout_json(
+    mock_osv: object, mock_nvd: object, tmp_path: Path
+) -> None:
+    """With --stdout, the base message goes to stderr and stdout stays a JSON document."""
+    sbom_file = _pedigree_sbom_file(tmp_path)
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        ["process", "--stdout", "--format", "osv", "--upstream-sbom", str(sbom_file), "-"],
+        input=json.dumps(SAMPLE_INPUT_DATA),
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["id"] == "x_RHLW-CVE-2024-25710-1.0"
+    assert "Upstream base from the SBOM pedigree: 1.0" in result.stderr
+
+
 @patch("fath_cuan.converters.osv._fetch_nvd", return_value=None)
 @patch("fath_cuan.converters.osv._fetch_upstream_osv", return_value=None)
 def test_cli_process_osv_to_file(mock_osv: object, mock_nvd: object, tmp_path: Path) -> None:
@@ -632,7 +697,9 @@ class TestJiraFlag:
                 input=json.dumps(SAMPLE_INPUT_DATA),
             )
         assert result.exit_code == 0
-        assert "JIRA enrichment enabled" in result.output
+        # stderr: with --stdout, stdout carries only the OSV JSON.
+        assert "JIRA enrichment enabled" in result.stderr
+        assert json.loads(result.stdout)["id"] == "x_RHLW-CVE-2024-25710-1.0.0"
 
     @patch("fath_cuan.converters.osv._fetch_nvd", return_value=None)
     @patch("fath_cuan.converters.osv._fetch_upstream_osv", return_value=None)
@@ -648,6 +715,156 @@ class TestJiraFlag:
         )
         assert result.exit_code == 0
         mock_build.assert_called_once()
+
+
+class _AvailableOsidb:
+    """An OSIDB client that is reachable but knows no flaws."""
+
+    available = True
+
+    def __init__(self, base_url: str | None = None) -> None:
+        self.base_url = base_url
+
+    def get_flaw(self, vuln_id: str) -> None:
+        return None
+
+
+@patch("fath_cuan.converters.osv._fetch_nvd", return_value=None)
+@patch("fath_cuan.converters.osv._fetch_upstream_osv", return_value=None)
+@patch("fath_cuan.osidb.OsidbClient", _AvailableOsidb)
+def test_osidb_enabled_message_keeps_stdout_json(mock_osv: object, mock_nvd: object) -> None:
+    """--osidb --stdout: the status line goes to stderr, stdout stays a JSON document."""
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        ["process", "--osidb", "--stdout", "--format", "osv", "-"],
+        input=json.dumps(SAMPLE_INPUT_DATA),
+    )
+    assert result.exit_code == 0, result.output
+    assert "OSIDB enrichment enabled" in result.stderr
+    assert json.loads(result.stdout)["id"] == "x_RHLW-CVE-2024-25710-1.0.0"
+
+
+class TestUpstreamSbomOption:
+    """--upstream-sbom on process, refresh, index create and index migrate."""
+
+    def test_undecodable_file_is_a_clean_error(self, tmp_path: Path) -> None:
+        sbom_file = tmp_path / "bad.bom.json"
+        sbom_file.write_bytes(b"\xff\xfe\x00 not utf-8")
+        result = CliRunner().invoke(
+            main,
+            ["process", "--stdout", "--format", "osv", "--upstream-sbom", str(sbom_file), "-"],
+            input=json.dumps(SAMPLE_INPUT_DATA),
+        )
+        assert result.exit_code == 1
+        assert "cannot read --upstream-sbom" in result.stderr
+        assert "Traceback" not in result.output
+
+    @patch("fath_cuan.converters.osv._fetch_nvd", return_value=None)
+    @patch("fath_cuan.converters.osv._fetch_upstream_osv", return_value=None)
+    def test_pypi_index_is_skipped_without_a_pedigree_warning(
+        self, mock_osv: object, mock_nvd: object, tmp_path: Path
+    ) -> None:
+        pypi_index = {
+            "buildId": "P1",
+            "ecosystem": "pypi",
+            "version": {"upstream": "7.6.12", "full": "7.6.12+rhlw.1", "b": 1, "n": 0},
+            "primaryPurl": "pkg:pypi/coverage@7.6.12%2Brhlw.1",
+            "purls": ["pkg:pypi/coverage@7.6.12%2Brhlw.1"],
+            "vulns": ["CVE-2024-25710"],
+            "created": "2026-07-15T14:02:27+00:00",
+        }
+        result = CliRunner().invoke(
+            main,
+            [
+                "process",
+                "--stdout",
+                "--format",
+                "osv",
+                "--upstream-sbom",
+                str(_pedigree_sbom_file(tmp_path)),
+                "-",
+            ],
+            input=json.dumps(pypi_index),
+        )
+        assert result.exit_code == 0, result.output
+        assert "only Maven builds" in result.stderr
+        assert "pedigree ancestor" not in result.stderr
+        assert json.loads(result.stdout)["id"] == "x_RHLW-CVE-2024-25710-7.6.12"
+
+    @patch("fath_cuan.converters.osv._fetch_nvd", return_value=None)
+    @patch("fath_cuan.converters.osv._fetch_upstream_osv", return_value=None)
+    def test_refresh(self, mock_osv: object, mock_nvd: object, tmp_path: Path) -> None:
+        from tests.test_oci import FakeRegistry
+
+        build_index = {
+            "ecosystem": "maven",
+            "version": {"upstream": "1.0.0", "full": "1.0.0.rhlw-00001"},
+            "primaryPurl": "pkg:maven/org.example/artifact@1.0.0.rhlw-00001",
+            "purls": ["pkg:maven/org.example/artifact@1.0.0.rhlw-00001"],
+            "vulns": ["CVE-2024-25710"],
+            "created": "2026-07-15T14:02:27+00:00",
+        }
+        reg = FakeRegistry(
+            {
+                ("quay.io/example/img:tag", "application/vnd.lightwell.build-index.v1+json"): [
+                    json.dumps(build_index).encode()
+                ]
+            }
+        )
+        with patch("fath_cuan.cli._build_registry", return_value=reg):
+            result = CliRunner().invoke(
+                main,
+                [
+                    "refresh",
+                    "quay.io/example/img:tag",
+                    "--stdout",
+                    "--upstream-sbom",
+                    str(_pedigree_sbom_file(tmp_path)),
+                ],
+            )
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["id"] == "x_RHLW-CVE-2024-25710-1.0"
+        assert "Upstream base from the SBOM pedigree: 1.0" in result.stderr
+
+    def test_index_migrate(self, tmp_path: Path) -> None:
+        legacy = tmp_path / "gav-index.json"
+        legacy.write_text(json.dumps(SAMPLE_INPUT_DATA))
+        result = CliRunner().invoke(
+            main,
+            [
+                "index",
+                "migrate",
+                "--source-legacy-index",
+                str(legacy),
+                "--upstream-sbom",
+                str(_pedigree_sbom_file(tmp_path)),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["version"]["upstream"] == "1.0"
+        assert "Upstream base from the SBOM pedigree: 1.0" in result.stderr
+
+    def test_index_create(self, tmp_path: Path) -> None:
+        result = CliRunner().invoke(
+            main,
+            [
+                "index",
+                "create",
+                "--gav",
+                "org.example:artifact:1.0.0.rhlw-00001",
+                "--version-local",
+                "1.0.0.rhlw-00001",
+                "--vuln",
+                "CVE-2024-25710",
+                "--b",
+                "1",
+                "--upstream-sbom",
+                str(_pedigree_sbom_file(tmp_path)),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["version"]["upstream"] == "1.0"
 
 
 class TestVerbosity:

@@ -24,7 +24,9 @@ from fath_cuan.ecosystems import (
     coordinate_from_purl,
     maven_base_version,
     maven_coordinate,
+    module_upstream_version,
     parse_gav,
+    parse_purl,
     pep503_normalize,
 )
 from fath_cuan.jira.client import JiraClient
@@ -260,9 +262,28 @@ def _nonoverlapping_introduced(
 
     The lowest branch (no siblings below it) keeps the fallback
     unchanged.
+
+    The scoped bound must sort below the advisory's own build. An exact
+    upstream base with a qualifier (``32.1.2-jre``, from the PNC SBOM
+    pedigree) sorts above its OSGi-form Lightwell build
+    (``32.1.2.jre-rhlw-00001``) in Maven order, so a range starting there
+    would be empty (LWLP-5842). The bound is then the build's version without
+    its ``rhlw`` suffix (``32.1.2.jre``, the base in OSGi form), which sorts
+    below every build of that line. The upstream release itself
+    (``32.1.2-jre``) still sorts above the build and stays outside the range;
+    only ``versions[]`` names it. That holds for the ``"0"`` fallback too: it
+    follows from the OSGi-form versions PNC keeps (LWLP-6380).
     """
     if not base_version:
         return fallback_introduced
+    if _version_cmp(base_version, current_fixed) >= 0:
+        try:
+            line_base = _base_version(current_fixed)
+        except ValueError:
+            return fallback_introduced
+        if _version_cmp(line_base, current_fixed) >= 0:
+            return fallback_introduced
+        base_version = line_base
 
     current_cves = set(cve_ids)
 
@@ -844,38 +865,54 @@ def _extract_summary_details(
     return summary, details
 
 
-def _maven_built_coords(gavs: list[str], upstream_version: str | None = None) -> list[Coordinate]:
+def _maven_built_coords(
+    gavs: list[str], upstream_version: str | None = None, primary_version: str | None = None
+) -> list[Coordinate]:
     """Resolve each gav-index GAV to a Coordinate (skipping unparseable entries).
 
-    ``upstream_version`` is threaded through so every built module derives the
-    same ``base_version`` as the primary coordinate (and thus the record id /
-    ``backport_base_version``). Without it a module gav like
-    ``1.0.0.Final-rhlw-00001`` would yield ``versions=['1.0.0.Final']`` while
-    the id used ``upstreamVersion=1.2.3`` — an internally inconsistent document.
+    The index's ``upstream_version`` belongs to the primary module. It applies
+    to every module released at *primary_version*, so they name the same base
+    as the primary record; a module with a version of its own derives its base
+    from that version (:func:`fath_cuan.ecosystems.module_upstream_version`).
+    Without *primary_version* the upstream version applies to every module.
     """
     coords: list[Coordinate] = []
     for gav in gavs:
         try:
-            coords.append(maven_coordinate(gav, upstream_version))
+            upstream = upstream_version
+            if primary_version is not None:
+                module_version = parse_gav(gav)[2]
+                upstream = module_upstream_version(
+                    module_version, primary_version, upstream_version
+                )
+            coords.append(maven_coordinate(gav, upstream))
         except ValueError:
             logger.debug("Skipping unparseable gav %r", gav)
     return coords
 
 
 def _purl_built_coords(
-    purls: list[str], ecosystem: str, upstream_version: str | None = None
+    purls: list[str],
+    ecosystem: str,
+    upstream_version: str | None = None,
+    primary_version: str | None = None,
 ) -> list[Coordinate]:
     """Resolve each build-index PURL to a Coordinate (skipping unparseable entries).
 
-    ``upstream_version`` is threaded through for the same reason as
-    :func:`_maven_built_coords`: keep each affected entry's ``versions[]`` in
-    step with the record's ``backport_base_version``.
+    ``upstream_version`` applies to the modules released at *primary_version*,
+    as in :func:`_maven_built_coords`.
     """
     coords: list[Coordinate] = []
     for purl in purls:
         try:
+            upstream = upstream_version
+            if primary_version is not None:
+                module_version = parse_purl(purl)[2]
+                upstream = module_upstream_version(
+                    module_version, primary_version, upstream_version
+                )
             coords.append(
-                coordinate_from_purl(purl, ecosystem=ecosystem, upstream_version=upstream_version)
+                coordinate_from_purl(purl, ecosystem=ecosystem, upstream_version=upstream)
             )
         except ValueError:
             logger.debug("Skipping unparseable purl %r", purl)
@@ -1567,7 +1604,7 @@ def convert(
             f"('{coord.version}'); pass upstreamVersion or use a recognized "
             f"rhlw suffix"
         )
-    built_coords = _maven_built_coords(doc.gavs, doc.upstream_version)
+    built_coords = _maven_built_coords(doc.gavs, doc.upstream_version, coord.version)
     return _build_records(
         coord,
         doc.vulns,
@@ -1611,7 +1648,7 @@ def convert_build_index(
     # package's own remediated build index, never this one. Guarded by
     # tests/converters/test_osv_affected_resolution.py
     # (test_extra_purls_*); do not widen this call to include extras.
-    built_coords = _purl_built_coords(bi.purls, bi.ecosystem, bi.version.upstream)
+    built_coords = _purl_built_coords(bi.purls, bi.ecosystem, bi.version.upstream, coord.version)
     created = bi.created if bi.created else datetime.now(UTC)
     return _build_records(
         coord,

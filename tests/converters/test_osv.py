@@ -1355,6 +1355,58 @@ def test_nonoverlapping_woodstox_scenario() -> None:
     assert result_mid == "6.0.3"
 
 
+def test_nonoverlapping_qualifier_base_scopes_to_build_line() -> None:
+    """An exact base that sorts above its build never yields an empty range (LWLP-5842).
+
+    ``32.1.2-jre`` sorts above ``32.1.2.jre-rhlw-00001`` in Maven order; the
+    bound becomes the build's line, ``32.1.2.jre``.
+    """
+    existing = [
+        _sibling_advisory(
+            "RHLW-A",
+            "com.google.guava:guava",
+            ["CVE-1"],
+            "0",
+            "20.0.0.rhlw-00001",
+            base_version="20.0",
+            remediated_version="20.0.0.rhlw-00001",
+        ),
+    ]
+    result = _nonoverlapping_introduced(
+        "32.1.2.jre-rhlw-00001",
+        ["CVE-1"],
+        existing,
+        "com.google.guava:guava",
+        "0",
+        base_version="32.1.2-jre",
+    )
+    assert result == "32.1.2.jre"
+
+
+def test_nonoverlapping_exact_base_below_build_is_kept() -> None:
+    """``20.0`` (from the SBOM pedigree) sorts below ``20.0.0.rhlw-00001`` and is the bound."""
+    existing = [
+        _sibling_advisory(
+            "RHLW-A",
+            "com.google.guava:guava",
+            ["CVE-1"],
+            "0",
+            "19.0.0.rhlw-00001",
+            base_version="19.0",
+            remediated_version="19.0.0.rhlw-00001",
+        ),
+    ]
+    result = _nonoverlapping_introduced(
+        "20.0.0.rhlw-00001",
+        ["CVE-1"],
+        existing,
+        "com.google.guava:guava",
+        "0",
+        base_version="20.0",
+    )
+    assert result == "20.0"
+
+
 def test_nonoverlapping_no_siblings() -> None:
     """No existing advisories (first advisory) keeps fallback_introduced."""
     result = _nonoverlapping_introduced(
