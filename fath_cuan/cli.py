@@ -14,7 +14,16 @@ from fath_cuan.io.reader import read_input
 from fath_cuan.io.writer import write_to_file, write_to_stdout
 from fath_cuan.jira.client import JiraClient
 from fath_cuan.oci import OciError, Registry, attach_build_index, fetch_build_index
-from fath_cuan.workflow import process_osv, process_vex, with_sbom_upstream_version
+from fath_cuan.workflow import (
+    SBOM_UPSTREAM_APPLIED,
+    SBOM_UPSTREAM_EXPLICIT_KEPT,
+    SBOM_UPSTREAM_NO_USABLE_ANCESTOR,
+    SBOM_UPSTREAM_NOT_MAVEN,
+    SBOM_UPSTREAM_UNPARSEABLE_INDEX,
+    process_osv,
+    process_vex,
+    with_sbom_upstream_version,
+)
 
 
 def _build_registry() -> Registry:
@@ -76,6 +85,50 @@ def _build_jira_client() -> JiraClient | None:
 _LOG_LEVELS = [logging.WARNING, logging.INFO, logging.DEBUG]
 
 
+_upstream_sbom_option = click.option(
+    "--upstream-sbom",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help=(
+        "PNC CycloneDX SBOM of the primary module (Maven); its pedigree.ancestors "
+        "gives the upstream base version."
+    ),
+)
+
+
+def _apply_upstream_sbom(raw: dict[str, Any], upstream_sbom: Path | None) -> dict[str, Any]:
+    """Apply ``--upstream-sbom`` to an index and say what happened, on stderr.
+
+    stderr, because ``--stdout`` and ``--output -`` put JSON on stdout.
+    """
+    if upstream_sbom is None:
+        return raw
+    try:
+        sbom = json.loads(upstream_sbom.read_text())
+    except (OSError, ValueError) as e:  # ValueError: JSONDecodeError, UnicodeDecodeError
+        raise click.ClickException(f"cannot read --upstream-sbom {upstream_sbom}: {e}") from e
+    result = with_sbom_upstream_version(raw, sbom)
+    messages = {
+        SBOM_UPSTREAM_APPLIED: f"Upstream base from the SBOM pedigree: {result.pedigree_base}",
+        SBOM_UPSTREAM_NOT_MAVEN: (
+            "--upstream-sbom ignored: only Maven builds take the base from an SBOM pedigree"
+        ),
+        SBOM_UPSTREAM_UNPARSEABLE_INDEX: (
+            "WARNING: --upstream-sbom ignored: the index has no parseable primary module"
+        ),
+        SBOM_UPSTREAM_NO_USABLE_ANCESTOR: (
+            f"WARNING: no usable pedigree ancestor in {upstream_sbom}; "
+            "keeping the base from the index"
+        ),
+        SBOM_UPSTREAM_EXPLICIT_KEPT: (
+            "WARNING: keeping the upstream version set in the index; "
+            f"the SBOM pedigree names {result.pedigree_base}"
+        ),
+    }
+    click.echo(messages[result.status], err=True)
+    return result.index_data
+
+
 @click.group()
 @click.version_option(version=fath_cuan.__version__)
 @click.option("-v", "--verbose", count=True, help="Increase verbosity (repeat for more: -vvv).")
@@ -115,15 +168,7 @@ def main(verbose: int) -> None:
     is_flag=True,
     help="Redact embargoed OSIDB flaws to stubs (for public feeds).",
 )
-@click.option(
-    "--upstream-sbom",
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    default=None,
-    help=(
-        "PNC CycloneDX SBOM of the primary module (Maven); its pedigree.ancestors "
-        "gives the upstream base version."
-    ),
-)
+@_upstream_sbom_option
 def process(
     input: str,
     output_dir: Path,
@@ -138,22 +183,7 @@ def process(
 ) -> None:
     """Process INPUT JSON into OSV and/or VEX files."""
     source = None if input == "-" else input
-    raw = read_input(source)
-    if upstream_sbom is not None:
-        try:
-            sbom = json.loads(upstream_sbom.read_text())
-        except (OSError, json.JSONDecodeError) as e:
-            raise click.ClickException(f"cannot read --upstream-sbom {upstream_sbom}: {e}") from e
-        raw, base = with_sbom_upstream_version(raw, sbom)
-        if base is None:
-            click.echo(
-                f"WARNING: no usable pedigree ancestor in {upstream_sbom}; "
-                "keeping the base from the index",
-                err=True,
-            )
-        else:
-            # stderr: with --stdout, stdout carries only the OSV/VEX JSON.
-            click.echo(f"Upstream base from the SBOM pedigree: {base}", err=True)
+    raw = _apply_upstream_sbom(read_input(source), upstream_sbom)
 
     osidb_client = None
     if osidb:
@@ -245,6 +275,7 @@ def process(
     is_flag=True,
     help="Redact embargoed OSIDB flaws to stubs (for public feeds).",
 )
+@_upstream_sbom_option
 def refresh(
     image_ref: str,
     output_dir: Path,
@@ -253,6 +284,7 @@ def refresh(
     osidb: bool,
     osidb_url: str | None,
     redact_embargoed: bool,
+    upstream_sbom: Path | None,
 ) -> None:
     """Generate OSV records from the build-index attached to IMAGE_REF."""
     try:
@@ -261,6 +293,7 @@ def refresh(
         raise click.ClickException(str(e)) from e
     if raw is None:
         raise click.ClickException(f"no build-index referrer attached to {image_ref}")
+    raw = _apply_upstream_sbom(raw, upstream_sbom)
 
     osidb_client = None
     if osidb:
@@ -352,6 +385,7 @@ def index() -> None:
     help="Image reference to attach the build-index to as an OCI referrer.",
 )
 @click.option("--output", default="-", help="Output path, or '-' for stdout.")
+@_upstream_sbom_option
 def index_create(
     ecosystem: str | None,
     purl: str | None,
@@ -368,6 +402,7 @@ def index_create(
     require_vuln: bool,
     attach_to: str | None,
     output: str,
+    upstream_sbom: Path | None,
 ) -> None:
     """Create a build-index.json for a remediated build."""
     try:
@@ -389,7 +424,7 @@ def index_create(
     except ValueError as e:
         raise click.UsageError(str(e)) from e
 
-    _emit_index(data, output, attach_to)
+    _emit_index(_apply_upstream_sbom(data, upstream_sbom), output, attach_to)
 
 
 @index.command("migrate")
@@ -404,7 +439,10 @@ def index_create(
     help="Image reference to attach the migrated build-index to as an OCI referrer.",
 )
 @click.option("--output", default="-", help="Output path, or '-' for stdout.")
-def index_migrate(source_legacy_index: str, attach_to: str | None, output: str) -> None:
+@_upstream_sbom_option
+def index_migrate(
+    source_legacy_index: str, attach_to: str | None, output: str, upstream_sbom: Path | None
+) -> None:
     """Convert a legacy PNC gav-index into a unified build-index.json."""
     raw = read_input(None if source_legacy_index == "-" else source_legacy_index)
     if not isinstance(raw, dict) or "primaryGav" not in raw:
@@ -415,6 +453,7 @@ def index_migrate(source_legacy_index: str, attach_to: str | None, output: str) 
             "input is not a legacy PNC gav-index (no 'primaryGav' field); "
             "index migrate expects a gav-index.json, not a build-index"
         )
+    raw = _apply_upstream_sbom(raw, upstream_sbom)
     try:
         data = migrate_document(raw)
     except ValueError as e:

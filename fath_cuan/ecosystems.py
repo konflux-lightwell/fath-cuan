@@ -143,6 +143,22 @@ def osgi_version(version: str) -> str:
     return f"{out}.{re.sub(r'[^A-Za-z0-9_-]', '-', qualifier)}" if qualifier else out
 
 
+def module_upstream_version(
+    module_version: str, primary_version: str, upstream_version: str | None
+) -> str | None:
+    """The build's upstream version, for a module released at the primary's version.
+
+    A build index carries one upstream version, that of its primary module. A
+    module released at the same version comes from the same upstream release
+    and shares it. A module with a version of its own gets ``None``, so its base
+    comes from its own version and a multi-module build never names the
+    primary's upstream release for it.
+    """
+    if upstream_version and module_version == primary_version:
+        return upstream_version
+    return None
+
+
 def maven_coordinate(primary_gav: str, upstream_version: str | None = None) -> Coordinate:
     """Resolve a Maven GAV (+ optional explicit upstream version) to a Coordinate.
 

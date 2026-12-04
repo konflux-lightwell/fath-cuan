@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, NamedTuple
 
 from fath_cuan.converters import osv as osv_converter
 from fath_cuan.converters import vex as vex_converter
 from fath_cuan.converters.vex import VEXResult
-from fath_cuan.ecosystems import Coordinate, coordinate_from_purl, maven_coordinate, parse_gav
+from fath_cuan.ecosystems import (
+    Coordinate,
+    coordinate_from_purl,
+    maven_base_version,
+    maven_coordinate,
+)
 from fath_cuan.jira.client import JiraClient
 from fath_cuan.models.build_index import BuildIndex
 from fath_cuan.models.input import InputDocument
@@ -46,74 +51,109 @@ def _index_coordinates(input_json: dict[str, Any]) -> tuple[Coordinate, list[Coo
         coord = coordinate_from_purl(
             bi.primary_purl, ecosystem=bi.ecosystem, upstream_version=upstream
         )
-        built = osv_converter._purl_built_coords(bi.purls, bi.ecosystem, upstream)
+        built = osv_converter._purl_built_coords(bi.purls, bi.ecosystem, upstream, coord.version)
         return coord, built
     doc = InputDocument.from_dict(input_json)
     coord = maven_coordinate(doc.primary_gav, doc.upstream_version)
-    built = osv_converter._maven_built_coords(doc.gavs, doc.upstream_version)
+    built = osv_converter._maven_built_coords(doc.gavs, doc.upstream_version, coord.version)
     return coord, built
 
 
 def primary_coordinate(input_json: dict[str, Any]) -> Coordinate:
-    """The primary module of a build-index or gav-index (raises ``ValueError`` if unparseable)."""
+    """The primary module of a build-index or gav-index.
+
+    Raises ``ValueError`` (or ``TypeError``/``KeyError`` for a malformed
+    document) when the index has no parseable primary module.
+    """
     return _index_coordinates(input_json)[0]
+
+
+SBOM_UPSTREAM_APPLIED = "applied"
+SBOM_UPSTREAM_NO_SBOM = "no_sbom"
+SBOM_UPSTREAM_NOT_MAVEN = "not_maven"
+SBOM_UPSTREAM_UNPARSEABLE_INDEX = "unparseable_index"
+SBOM_UPSTREAM_NO_USABLE_ANCESTOR = "no_usable_ancestor"
+SBOM_UPSTREAM_EXPLICIT_KEPT = "explicit_upstream_kept"
+
+
+class SbomUpstream(NamedTuple):
+    """Result of :func:`with_sbom_upstream_version`.
+
+    *index_data* is the index to use; *status* is one of the ``SBOM_UPSTREAM_*``
+    values; *pedigree_base* is the base the SBOM pedigree names, when usable
+    (the index carries it only for ``SBOM_UPSTREAM_APPLIED``).
+    """
+
+    index_data: dict[str, Any]
+    status: str
+    pedigree_base: str | None = None
+
+
+def _index_upstream(input_json: dict[str, Any]) -> str | None:
+    """The upstream version the index states, if any."""
+    if _is_build_index(input_json):
+        return (input_json.get("version") or {}).get("upstream") or None
+    return input_json.get("upstreamVersion") or input_json.get("upstream_version") or None
 
 
 def with_sbom_upstream_version(
     input_json: dict[str, Any], upstream_sbom: Mapping[str, Any] | None
-) -> tuple[dict[str, Any], str | None]:
+) -> SbomUpstream:
     """Take a Maven build's upstream base from its PNC SBOM pedigree (LWLP-5842).
 
-    *upstream_sbom* is the PNC CycloneDX SBOM of the primary module. Returns
-    ``(index, base)``: when the SBOM's ``pedigree.ancestors`` names a valid
-    base (see :func:`fath_cuan.sbom.pedigree_base_version`), a copy of the
-    index with that base as its upstream version (``upstreamVersion`` of a
-    gav-index, ``version.upstream`` of a build-index) and the base; otherwise
-    the index unchanged and ``None``. Every consumer of the index (OSV
-    advisories, ``index migrate``, the enriched SBOM pedigree, VEX) reads the
-    base from that field, so all of them name the same base.
+    *upstream_sbom* is the PNC CycloneDX SBOM of the primary module. When its
+    ``pedigree.ancestors`` names a valid base (see
+    :func:`fath_cuan.sbom.pedigree_base_version`), the result holds a copy of
+    the index with that base as its upstream version (``upstreamVersion`` of a
+    gav-index, ``version.upstream`` of a build-index). Every consumer of the
+    index (OSV advisories, ``index migrate``, the enriched SBOM pedigree, VEX)
+    reads the base from that field. It applies to the modules released at the
+    primary's version; a module with a version of its own keeps a base derived
+    from that version (:func:`fath_cuan.ecosystems.module_upstream_version`).
 
-    The SBOM wins over an upstream version already in the index, which may
-    itself have been derived by stripping the ``rhlw`` suffix; a disagreement
-    is logged. Non-Maven indexes are returned unchanged.
+    The SBOM base replaces an upstream version the index doesn't state or that
+    equals the version without its ``rhlw`` suffix (a derived value). An upstream
+    version set deliberately to something else is kept, and the disagreement is
+    logged: an SBOM made before the PNC fix still names the OSGi form, which
+    would undo a hand correction. Non-Maven indexes are returned unchanged.
     """
     if upstream_sbom is None:
-        return input_json, None
-    if _is_build_index(input_json):
-        if str(input_json.get("ecosystem", "")).lower() != "maven":
-            return input_json, None
-        try:
-            coord = coordinate_from_purl(str(input_json.get("primaryPurl", "")), ecosystem="maven")
-        except ValueError:
-            return input_json, None
-        group_id, artifact_id = coord.name.split(":", 1)
-        version = coord.version
-        current = (input_json.get("version") or {}).get("upstream")
-    else:
-        try:
-            group_id, artifact_id, version = parse_gav(str(input_json.get("primaryGav", "")))
-        except ValueError:
-            return input_json, None
-        current = input_json.get("upstreamVersion") or input_json.get("upstream_version")
+        return SbomUpstream(input_json, SBOM_UPSTREAM_NO_SBOM)
+    if _is_build_index(input_json) and str(input_json.get("ecosystem", "")).lower() != "maven":
+        return SbomUpstream(input_json, SBOM_UPSTREAM_NOT_MAVEN)
+    try:
+        primary = primary_coordinate(input_json)
+    except (ValueError, TypeError, KeyError):
+        return SbomUpstream(input_json, SBOM_UPSTREAM_UNPARSEABLE_INDEX)
+    if primary.ecosystem != "maven":
+        return SbomUpstream(input_json, SBOM_UPSTREAM_NOT_MAVEN)
+    group_id, artifact_id = primary.name.split(":", 1)
+    version = primary.version
+    gav = f"{group_id}:{artifact_id}:{version}"
 
     base = pedigree_base_version(upstream_sbom, group_id, artifact_id, version)
     if base is None:
-        return input_json, None
+        return SbomUpstream(input_json, SBOM_UPSTREAM_NO_USABLE_ANCESTOR)
+    current = _index_upstream(input_json)
     if current and current != base:
-        logger.warning(
-            "Upstream version %s in the index of %s:%s:%s replaced by %s from the SBOM pedigree",
-            current,
-            group_id,
-            artifact_id,
-            version,
-            base,
+        if current != maven_base_version(version):
+            logger.warning(
+                "Keeping the upstream version %s set in the index of %s; "
+                "the SBOM pedigree names %s",
+                current,
+                gav,
+                base,
+            )
+            return SbomUpstream(input_json, SBOM_UPSTREAM_EXPLICIT_KEPT, base)
+        logger.info(
+            "Upstream version %s of %s replaced by %s from the SBOM pedigree", current, gav, base
         )
     if _is_build_index(input_json):
         version_info = {**(input_json.get("version") or {}), "upstream": base}
-        return {**input_json, "version": version_info}, base
+        return SbomUpstream({**input_json, "version": version_info}, SBOM_UPSTREAM_APPLIED, base)
     updated = {k: v for k, v in input_json.items() if k != "upstream_version"}
     updated["upstreamVersion"] = base
-    return updated, base
+    return SbomUpstream(updated, SBOM_UPSTREAM_APPLIED, base)
 
 
 def resolve_module_vulns(

@@ -75,6 +75,8 @@ Options:
   --osidb                     Enrich from OSIDB (requires Kerberos ticket or OSIDB_TOKEN)
   --osidb-url TEXT            OSIDB base URL (default: $OSIDB_URL or production)
   --redact-embargoed          Redact embargoed OSIDB flaws to stubs (for public feeds)
+  --upstream-sbom FILE        PNC CycloneDX SBOM of the primary module (Maven); its
+                              pedigree.ancestors gives the upstream base version
   --help                      Show this message and exit.
 ```
 
@@ -90,6 +92,7 @@ Options:
 | `--osidb` | Enable OSIDB enrichment (the primary source). Authenticates via Kerberos negotiate to obtain a JWT, or uses `OSIDB_TOKEN` if set. If OSIDB is unreachable, it logs a warning and falls back to the next source. |
 | `--osidb-url TEXT` | Override the OSIDB base URL. Defaults to `$OSIDB_URL`, or the production instance if unset. Point at the stage instance for testing. |
 | `--redact-embargoed` | When an OSIDB flaw is marked `embargoed`, emit a redacted stub instead of full content. Use when generating for a public or less-trusted distribution; the default (protected, content-guarded Pulp feed) keeps full records. |
+| `--upstream-sbom FILE` | Maven only. Take the upstream base from the primary module's PNC SBOM (`pedigree.ancestors`) instead of stripping the `rhlw` suffix, which gives the OSGi form (`20.0.0` for `20.0`, `32.1.2.jre` for `32.1.2-jre`). The base applies to the modules released at the primary's version; a module with a version of its own keeps the base derived from its version. An upstream version set deliberately in the index is kept. Status lines go to stderr. Also accepted by `refresh`, `index create` and `index migrate`. |
 
 ### `fath-cuan refresh`
 
@@ -110,10 +113,11 @@ Options:
   --osidb               Enrich from OSIDB (requires Kerberos ticket or OSIDB_TOKEN)
   --osidb-url TEXT      OSIDB base URL (default: $OSIDB_URL or production)
   --redact-embargoed    Redact embargoed OSIDB flaws to stubs (for public feeds)
+  --upstream-sbom FILE  PNC CycloneDX SBOM of the primary module (Maven), as for process
   --help                Show this message and exit.
 ```
 
-The enrichment flags (`--jira`, `--osidb`, `--osidb-url`, `--redact-embargoed`) behave identically to `process`. `refresh` only emits OSV — it has no `--format` or `--embargo`.
+The enrichment flags (`--jira`, `--osidb`, `--osidb-url`, `--redact-embargoed`) and `--upstream-sbom` behave identically to `process`. `refresh` only emits OSV — it has no `--format` or `--embargo`.
 
 ### `fath-cuan index create`
 
@@ -139,6 +143,8 @@ Options:
   --require-vuln             Fail if no vuln IDs resolve (remediation build)
   --attach-to TEXT           Image ref to attach the build-index to as an OCI referrer
   --output TEXT              Output path, or '-' for stdout (default: -)
+  --upstream-sbom FILE       PNC CycloneDX SBOM of the primary module (Maven); its
+                             pedigree.ancestors becomes version.upstream
   --help                     Show this message and exit.
 ```
 
@@ -169,6 +175,8 @@ Options:
   --source-legacy-index TEXT  [required] Legacy PNC gav-index.json path, or '-' for stdin
   --attach-to TEXT            Image ref to attach the migrated build-index to as an OCI referrer
   --output TEXT               Output path, or '-' for stdout (default: -)
+  --upstream-sbom FILE        PNC CycloneDX SBOM of the primary module; its
+                              pedigree.ancestors becomes version.upstream
   --help                      Show this message and exit.
 ```
 
