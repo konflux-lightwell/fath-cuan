@@ -279,9 +279,23 @@ def _nonoverlapping_introduced(
     if _version_cmp(base_version, current_fixed) >= 0:
         try:
             line_base = _base_version(current_fixed)
-        except ValueError:
+        except ValueError as e:
+            logger.debug(
+                "introduced stays %s for %s: base %s sorts at or above the fix (%s)",
+                fallback_introduced,
+                current_fixed,
+                base_version,
+                e,
+            )
             return fallback_introduced
         if _version_cmp(line_base, current_fixed) >= 0:
+            logger.debug(
+                "introduced stays %s for %s: neither base %s nor %s sorts below the fix",
+                fallback_introduced,
+                current_fixed,
+                base_version,
+                line_base,
+            )
             return fallback_introduced
         base_version = line_base
 

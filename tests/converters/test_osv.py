@@ -1407,6 +1407,18 @@ def test_nonoverlapping_exact_base_below_build_is_kept() -> None:
     assert result == "20.0"
 
 
+def test_nonoverlapping_fallback_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    """When no bound sorts below the fix, the wider range is kept and the reason logged."""
+    import logging
+
+    with caplog.at_level(logging.DEBUG, logger="fath_cuan.converters.osv"):
+        result = _nonoverlapping_introduced(
+            "1.0.0", ["CVE-1"], [], "g:a", "0", base_version="1.0.0"
+        )
+    assert result == "0"
+    assert "introduced stays 0 for 1.0.0" in caplog.text
+
+
 def test_nonoverlapping_no_siblings() -> None:
     """No existing advisories (first advisory) keeps fallback_introduced."""
     result = _nonoverlapping_introduced(

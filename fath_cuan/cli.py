@@ -17,6 +17,7 @@ from fath_cuan.oci import OciError, Registry, attach_build_index, fetch_build_in
 from fath_cuan.workflow import (
     SBOM_UPSTREAM_APPLIED,
     SBOM_UPSTREAM_EXPLICIT_KEPT,
+    SBOM_UPSTREAM_NO_SBOM,
     SBOM_UPSTREAM_NO_USABLE_ANCESTOR,
     SBOM_UPSTREAM_NOT_MAVEN,
     SBOM_UPSTREAM_UNPARSEABLE_INDEX,
@@ -107,14 +108,18 @@ def _apply_upstream_sbom(raw: dict[str, Any], upstream_sbom: Path | None) -> dic
         sbom = json.loads(upstream_sbom.read_text())
     except (OSError, ValueError) as e:  # ValueError: JSONDecodeError, UnicodeDecodeError
         raise click.ClickException(f"cannot read --upstream-sbom {upstream_sbom}: {e}") from e
+    if not isinstance(sbom, dict):
+        raise click.ClickException(f"--upstream-sbom {upstream_sbom} is not a JSON object")
     result = with_sbom_upstream_version(raw, sbom)
     messages = {
         SBOM_UPSTREAM_APPLIED: f"Upstream base from the SBOM pedigree: {result.pedigree_base}",
         SBOM_UPSTREAM_NOT_MAVEN: (
             "--upstream-sbom ignored: only Maven builds take the base from an SBOM pedigree"
         ),
+        SBOM_UPSTREAM_NO_SBOM: "--upstream-sbom ignored: no SBOM",
         SBOM_UPSTREAM_UNPARSEABLE_INDEX: (
-            "WARNING: --upstream-sbom ignored: the index has no parseable primary module"
+            "WARNING: --upstream-sbom ignored: the index has no parseable primary module "
+            f"({result.detail})"
         ),
         SBOM_UPSTREAM_NO_USABLE_ANCESTOR: (
             f"WARNING: no usable pedigree ancestor in {upstream_sbom}; "

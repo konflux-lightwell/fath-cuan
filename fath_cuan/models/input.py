@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from fath_cuan.models.validators import validate_advisory_id, validate_vuln_ids
 
@@ -33,6 +33,25 @@ class InputDocument(BaseModel):
     gav_index_tag: str = Field(default="", alias="gavIndexTag")
     gavs: list[str] = Field(default_factory=list)
     advisory_id: str | None = Field(default=None, alias="advisoryId")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _one_upstream_version(cls, data: Any) -> Any:
+        """Reject ``upstreamVersion`` and ``upstream_version`` with different values.
+
+        With both, pydantic would silently keep one of them.
+        """
+        if (
+            isinstance(data, Mapping)
+            and data.get("upstreamVersion") is not None
+            and data.get("upstream_version") is not None
+            and data["upstreamVersion"] != data["upstream_version"]
+        ):
+            raise ValueError(
+                "upstreamVersion and upstream_version are both set, with different values "
+                f"({data['upstreamVersion']!r}, {data['upstream_version']!r})"
+            )
+        return data
 
     @field_validator("vulns")
     @classmethod

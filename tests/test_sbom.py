@@ -212,6 +212,30 @@ def test_with_sbom_upstream_version_unchanged(index: dict, sbom: Any, status: st
     assert (result.index_data, result.status) == (index, status)
 
 
+def test_with_sbom_upstream_version_says_why_the_index_is_unparseable() -> None:
+    result = with_sbom_upstream_version({"buildId": "X", "vulns": []}, _GUAVA_SBOM)
+    assert result.status == SBOM_UPSTREAM_UNPARSEABLE_INDEX
+    assert "primaryGav" in result.detail
+
+
+def test_conflicting_upstream_version_keys_are_rejected() -> None:
+    """Both spellings with different values: pydantic would silently keep one."""
+    index = {**_GUAVA_GAV_INDEX, "upstreamVersion": "20.0", "upstream_version": "20.0.0"}
+    with pytest.raises(ValueError, match="both set"):
+        InputDocument.from_dict(index)
+    result = with_sbom_upstream_version(index, _GUAVA_SBOM)
+    assert result.status == SBOM_UPSTREAM_UNPARSEABLE_INDEX
+    assert "upstreamVersion and upstream_version" in result.detail
+    # The same value under both spellings is fine.
+    same = {**_GUAVA_GAV_INDEX, "upstreamVersion": "20.0", "upstream_version": "20.0"}
+    assert InputDocument.from_dict(same).upstream_version == "20.0"
+
+
+def test_pedigree_base_version_strips_whitespace() -> None:
+    sbom = _pnc_sbom(G, A, "20.0.0.rhlw-00001", [_ancestor(G, A, "20.0 ")])
+    assert pedigree_base_version(sbom, G, A, "20.0.0.rhlw-00001") == "20.0"
+
+
 def test_primary_coordinate() -> None:
     assert primary_coordinate(_GUAVA_GAV_INDEX).name == "com.google.guava:guava"
     built = primary_coordinate(migrate_document(_GUAVA_GAV_INDEX))

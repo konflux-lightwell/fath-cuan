@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from click.testing import CliRunner
 
 from fath_cuan import __version__
@@ -747,6 +748,21 @@ def test_osidb_enabled_message_keeps_stdout_json(mock_osv: object, mock_nvd: obj
 
 class TestUpstreamSbomOption:
     """--upstream-sbom on process, refresh, index create and index migrate."""
+
+    @pytest.mark.parametrize("content", ["null", "[]", '"text"'])
+    def test_sbom_that_is_not_an_object_is_a_clean_error(
+        self, tmp_path: Path, content: str
+    ) -> None:
+        sbom_file = tmp_path / "odd.bom.json"
+        sbom_file.write_text(content)
+        result = CliRunner().invoke(
+            main,
+            ["process", "--stdout", "--format", "osv", "--upstream-sbom", str(sbom_file), "-"],
+            input=json.dumps(SAMPLE_INPUT_DATA),
+        )
+        assert result.exit_code == 1
+        assert "is not a JSON object" in result.stderr
+        assert result.exception is None or isinstance(result.exception, SystemExit)
 
     def test_undecodable_file_is_a_clean_error(self, tmp_path: Path) -> None:
         sbom_file = tmp_path / "bad.bom.json"

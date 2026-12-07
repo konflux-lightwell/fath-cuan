@@ -81,12 +81,14 @@ class SbomUpstream(NamedTuple):
 
     *index_data* is the index to use; *status* is one of the ``SBOM_UPSTREAM_*``
     values; *pedigree_base* is the base the SBOM pedigree names, when usable
-    (the index carries it only for ``SBOM_UPSTREAM_APPLIED``).
+    (the index carries it only for ``SBOM_UPSTREAM_APPLIED``); *detail* says
+    why an index couldn't be parsed (``SBOM_UPSTREAM_UNPARSEABLE_INDEX``).
     """
 
     index_data: dict[str, Any]
     status: str
     pedigree_base: str | None = None
+    detail: str = ""
 
 
 def _index_upstream(input_json: dict[str, Any]) -> str | None:
@@ -123,8 +125,10 @@ def with_sbom_upstream_version(
         return SbomUpstream(input_json, SBOM_UPSTREAM_NOT_MAVEN)
     try:
         primary = primary_coordinate(input_json)
-    except (ValueError, TypeError, KeyError):
-        return SbomUpstream(input_json, SBOM_UPSTREAM_UNPARSEABLE_INDEX)
+    except (ValueError, TypeError, KeyError) as e:
+        detail = " ".join(f"{type(e).__name__}: {e}".split())
+        logger.warning("No upstream base from the SBOM: the index can't be parsed (%s)", detail)
+        return SbomUpstream(input_json, SBOM_UPSTREAM_UNPARSEABLE_INDEX, detail=detail)
     if primary.ecosystem != "maven":
         return SbomUpstream(input_json, SBOM_UPSTREAM_NOT_MAVEN)
     group_id, artifact_id = primary.name.split(":", 1)

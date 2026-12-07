@@ -79,7 +79,7 @@ def pedigree_base_version(
         return None
     ancestors = (subject.get("pedigree") or {}).get("ancestors") or []
     found = {
-        v
+        v.strip()
         for g, n, v in (_ancestor_gav(a) for a in ancestors if isinstance(a, Mapping))
         if (g, n) == (group_id, artifact_id) and isinstance(v, str) and v.strip()
     }
