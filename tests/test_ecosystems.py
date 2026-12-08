@@ -5,6 +5,8 @@ from fath_cuan.ecosystems import (
     coordinate_from_purl,
     maven_base_version,
     maven_coordinate,
+    module_upstream_version,
+    osgi_version,
     parse_gav,
     parse_purl,
     pep503_normalize,
@@ -24,6 +26,41 @@ def test_parse_gav_valid() -> None:
 def test_parse_gav_invalid() -> None:
     with pytest.raises(ValueError, match="Invalid GAV format"):
         parse_gav("invalid-gav")
+
+
+@pytest.mark.parametrize(
+    ("version", "osgi"),
+    [
+        ("9.7", "9.7.0"),
+        ("20.0", "20.0.0"),
+        ("1.9", "1.9.0"),
+        ("32.1.2-jre", "32.1.2.jre"),
+        ("30.1.1-android", "30.1.1.android"),
+        ("1.0M10", "1.0.0.M10"),
+        ("2.12.2_1", "2.12.2.1"),
+        ("2.4.0-b180830.0359", "2.4.0.b180830-0359"),
+        ("1.0.0.Final", "1.0.0.Final"),
+        ("20.0.0", "20.0.0"),
+        ("abc", "abc"),
+    ],
+)
+def test_osgi_version(version: str, osgi: str) -> None:
+    """The OSGi form PME/GME publish; equals the build version without its rhlw suffix."""
+    assert osgi_version(version) == osgi
+
+
+@pytest.mark.parametrize(
+    ("module_version", "upstream", "expected"),
+    [
+        ("2.0.0.rhlw-00001", "2.0", "2.0"),  # same version as the primary: shares its base
+        ("1.5.0.rhlw-00001", "2.0", None),  # own version: base from its own version
+        ("2.0.0.rhlw-00001", None, None),  # the index states no upstream version
+    ],
+)
+def test_module_upstream_version(
+    module_version: str, upstream: str | None, expected: str | None
+) -> None:
+    assert module_upstream_version(module_version, "2.0.0.rhlw-00001", upstream) == expected
 
 
 def test_maven_base_version_strips_rhlw() -> None:
