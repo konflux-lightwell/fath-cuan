@@ -1,8 +1,99 @@
+import http.client
+import io
+import json
+import os
+import ssl
+import urllib.request
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from fath_cuan.osidb import OsidbClient, extract_osidb_metadata
+
+
+@pytest.mark.parametrize("no_proxy", ["", "*", ".example.com"])
+def test_client_proxy_respects_no_proxy_without_changing_other_clients(monkeypatch, no_proxy):
+    monkeypatch.setenv("NO_PROXY", no_proxy)
+    monkeypatch.setenv("no_proxy", no_proxy)
+    monkeypatch.setenv("HTTPS_PROXY", "http://other-proxy.example.com:8080")
+    global_opener = urllib.request._opener
+    client = OsidbClient(
+        base_url="https://osidb.example.com", token="jwt", proxy="http://squid.example.com:3128"
+    )
+    response = MagicMock()
+    response.read.return_value = b'{"results": []}'
+    response.__enter__.return_value = response
+    with patch("http.client.HTTPSConnection") as connection:
+        connection.return_value.getresponse.return_value = response
+        response.status = 200
+        response.code = 200
+        response.reason = "OK"
+        response.msg = {}
+        assert client._get("/osidb/api/v1/flaws") == {"results": []}
+    expected_host = "osidb.example.com" if no_proxy else "squid.example.com:3128"
+    assert connection.call_args.args[0] == expected_host
+    # Python 3.11 creates the default context in HTTPSConnection; newer
+    # versions create it in HTTPSHandler. Check the effective TLS settings.
+    tls_connection = http.client.HTTPSConnection(
+        *connection.call_args.args, **connection.call_args.kwargs
+    )
+    assert tls_connection._context.verify_mode == ssl.CERT_REQUIRED
+    assert tls_connection._context.check_hostname is True
+    if no_proxy:
+        connection.return_value.set_tunnel.assert_not_called()
+    else:
+        connection.return_value.set_tunnel.assert_called_once_with("osidb.example.com", headers={})
+    assert connection.return_value.request.call_args.args[1] == "/osidb/api/v1/flaws"
+    assert urllib.request._opener is global_opener
+    assert os.environ["HTTPS_PROXY"] == "http://other-proxy.example.com:8080"
+
+
+@pytest.mark.parametrize("proxy", [None, ""])
+def test_empty_proxy_keeps_default_urlopen(proxy):
+    client = OsidbClient(base_url="https://osidb.example.com", token="jwt", proxy=proxy)
+    response = io.BytesIO(json.dumps({"results": []}).encode())
+    with patch("urllib.request.urlopen", return_value=response) as urlopen:
+        assert client._get("/osidb/api/v1/flaws") == {"results": []}
+    assert urlopen.call_args.args[0].full_url == "https://osidb.example.com/osidb/api/v1/flaws"
+
+
+def test_standalone_token_authentication_uses_explicit_proxy(monkeypatch):
+    monkeypatch.delenv("OSIDB_TOKEN", raising=False)
+    with patch("subprocess.run") as run:
+        run.return_value.returncode = 0
+        run.return_value.stdout = '{"access": "jwt"}'
+        client = OsidbClient(
+            base_url="https://osidb.example.com", proxy="http://squid.example.com:3128"
+        )
+    assert client.available
+    args = run.call_args.args[0]
+    assert args[args.index("--proxy") + 1] == "http://squid.example.com:3128"
+
+
+def test_redirected_api_request_keeps_explicit_proxy(monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "")
+    monkeypatch.setenv("no_proxy", "")
+    client = OsidbClient(
+        base_url="https://osidb.example.com", token="jwt", proxy="http://squid.example.com:3128"
+    )
+    redirect = MagicMock()
+    redirect.status = redirect.code = 302
+    redirect.reason = "Found"
+    redirect.info.return_value = {"location": "https://osidb.example.com/redirected"}
+    response = MagicMock()
+    response.status = response.code = 200
+    response.reason = "OK"
+    response.msg = {}
+    response.read.return_value = b'{"results": []}'
+    response.__enter__.return_value = response
+    with patch("http.client.HTTPSConnection") as connection:
+        connection.return_value.getresponse.side_effect = [redirect, response]
+        assert client._get("/osidb/api/v1/flaws") == {"results": []}
+    assert connection.call_count == 2
+    assert all(call.args[0] == "squid.example.com:3128" for call in connection.call_args_list)
+    assert connection.return_value.set_tunnel.call_count == 2
+    assert connection.return_value.request.call_args.args[1] == "/redirected"
+
 
 SAMPLE_FLAW = {
     "uuid": "33501a2f-eb62-4aaa-9815-36c9832afcee",

@@ -42,7 +42,7 @@ def _get_base_url() -> str:
     return os.environ.get("OSIDB_URL", _DEFAULT_URL).rstrip("/")
 
 
-def _obtain_token(base_url: str) -> str | None:
+def _obtain_token(base_url: str, *, proxy: str | None = None) -> str | None:
     env_token = os.environ.get("OSIDB_TOKEN", "")
     if env_token:
         return env_token
@@ -51,8 +51,11 @@ def _obtain_token(base_url: str) -> str | None:
     try:
         import subprocess
 
+        args = ["curl", "-s", "--negotiate", "-u", ":"]
+        if proxy:
+            args.extend(["--proxy", proxy])
         result = subprocess.run(
-            ["curl", "-s", "--negotiate", "-u", ":", url],
+            [*args, url],
             capture_output=True,
             text=True,
             timeout=15,
@@ -69,9 +72,20 @@ def _obtain_token(base_url: str) -> str | None:
 class OsidbClient:
     """Lightweight OSIDB API client."""
 
-    def __init__(self, base_url: str | None = None, token: str | None = None):
+    def __init__(
+        self, base_url: str | None = None, token: str | None = None, *, proxy: str | None = None
+    ):
         self._base_url = base_url or _get_base_url()
-        self._token = token or _obtain_token(self._base_url)
+        self._opener = (
+            urllib.request.build_opener(
+                urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+            )
+            if proxy
+            else None
+        )
+        self._token = token or (
+            _obtain_token(self._base_url, proxy=proxy) if proxy else _obtain_token(self._base_url)
+        )
         if not self._token:
             log.warning("No OSIDB token available — OSIDB enrichment disabled")
         # Flaw lookups for this client's run (LWLP-6012): placement, OSV and VEX
@@ -101,7 +115,8 @@ class OsidbClient:
             headers={"Authorization": f"Bearer {self._token}"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            open_url = self._opener.open if self._opener is not None else urllib.request.urlopen
+            with open_url(req, timeout=15) as resp:
                 result: dict[str, Any] = json.loads(resp.read())
                 return result
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as e:
