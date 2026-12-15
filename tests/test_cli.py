@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import tomllib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,6 +14,8 @@ from tests.conftest import SAMPLE_INPUT_DATA
 
 
 def test_cli_version() -> None:
+    metadata = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())
+    assert __version__ == metadata["project"]["version"]
     runner = CliRunner()
     result = runner.invoke(main, ["--version"])
     assert result.exit_code == 0
