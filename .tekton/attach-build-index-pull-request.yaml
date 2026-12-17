@@ -8,7 +8,7 @@ metadata:
     build.appstudio.redhat.com/target_branch: '{{target_branch}}'
     pipelinesascode.tekton.dev/cancel-in-progress: "true"
     pipelinesascode.tekton.dev/max-keep-runs: "3"
-    pipelinesascode.tekton.dev/on-cel-expression: event == "pull_request" && target_branch == "main" && ( "tekton/task/attach-build-index/0.3/***".pathChanged() || ".tekton/attach-build-index-pull-request.yaml".pathChanged() )
+    pipelinesascode.tekton.dev/on-cel-expression: event == "pull_request" && target_branch == "main" && ( "tekton/task/attach-build-index/0.2/***".pathChanged() || ".tekton/attach-build-index-pull-request.yaml".pathChanged() )
   labels:
     appstudio.openshift.io/application: build-tasks
     appstudio.openshift.io/component: attach-build-index
@@ -28,7 +28,7 @@ spec:
   - name: dockerfile
     value: Dockerfile
   - name: path-context
-    value: tekton/task/attach-build-index/0.3
+    value: tekton/task/attach-build-index/0.2
   pipelineSpec:
     params:
     - description: Source Repository URL
