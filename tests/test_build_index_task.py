@@ -423,3 +423,134 @@ def test_tekton_restores_artifacts_then_dispatches_one_cli(
         "BUILD_INDEX_ATTACHED_REF",
         "BUILD_INDEX_DIGEST",
     }
+
+
+TASK03_PATH = (
+    Path(__file__).parents[1] / "tekton/task/attach-build-index/0.3/attach-build-index.yaml"
+)
+
+
+@pytest.mark.parametrize(
+    "manifest_uris",
+    [
+        [],
+        ["oci:registry.test/manifest@sha256:" + "a" * 64],
+        [
+            "oci:registry.test/manifest@sha256:" + "a" * 64,
+            "oci:registry.test/manifest-arm@sha256:" + "b" * 64,
+        ],
+    ],
+)
+def test_task_03_aggregate_manifest_selects_primary_and_dispatches_cli(
+    tmp_path, monkeypatch, manifest_uris
+):
+    """The array-typed 0.3 task lets matrixed producers pass results in aggregate.
+
+    Wrapper scripts restore only the first (primary platform) manifest artifact and
+    dispatch the CLI with manifest flags only when one exists. Scalar parameters
+    reach the scripts through the stepTemplate environment, never inlined.
+    """
+    task = yaml.safe_load(TASK03_PATH.read_text())
+    spec = task["spec"]
+    assert task["metadata"]["labels"]["app.kubernetes.io/version"] == "0.3"
+
+    manifest_param = next(p for p in spec["params"] if p["name"] == "MANIFEST_ARTIFACT")
+    assert manifest_param["type"] == "array"
+    assert manifest_param["default"] == []
+    # 0.2 keeps its string contract for existing scalar consumers.
+    task02 = yaml.safe_load((TASK03_PATH.parent.parent / "0.2/attach-build-index.yaml").read_text())
+    manifest02 = next(p for p in task02["spec"]["params"] if p["name"] == "MANIFEST_ARTIFACT")
+    assert manifest02["type"] == "string"
+
+    steps = {step["name"]: step for step in spec["steps"]}
+    for name in ("use-manifest-artifact", "create-and-attach"):
+        assert steps[name]["args"][-1] == "$(params.MANIFEST_ARTIFACT[*])"
+        # No parameter is inlined into the script text: the array is spliced as
+        # positional args and scalars arrive via the environment.
+        assert "$(params." not in steps[name]["args"][0]
+    env = {item["name"]: item["value"] for item in spec["stepTemplate"]["env"]}
+    assert env == {
+        "PACKAGE": "$(params.PACKAGE)",
+        "VERSION": "$(params.VERSION)",
+        "COMPUTED_VERSION": "$(params.COMPUTED_VERSION)",
+        "BUILD_TYPE": "$(params.BUILD_TYPE)",
+        "IMAGE_REF": "$(params.IMAGE_REF)",
+    }
+    assert set(item["name"] for item in spec["results"]) == {
+        "BUILD_INDEX_ATTACHED_REF",
+        "BUILD_INDEX_DIGEST",
+    }
+
+    # Execute both wrapper scripts with stub binaries, feeding the array splice
+    # as the positional arguments Tekton would pass after the $0 placeholder.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    use_log = tmp_path / "use.log"
+    cli_log = tmp_path / "cli.log"
+
+    def stub(name, log, extra=""):
+        executable = bin_dir / name
+        executable.write_text(
+            f"#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            f"open({str(log)!r}, 'w').write(json.dumps({{'argv': sys.argv[1:], "
+            f"'extra': {extra!r}}}))\n"
+        )
+        executable.chmod(0o755)
+
+    stub("entrypoint", use_log)
+    stub("fath-cuan-attach-build-index", cli_log)
+    environment = dict(os.environ)
+    environment.update(
+        {
+            "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+            "PACKAGE": "demo",
+            "VERSION": "1.0",
+            "COMPUTED_VERSION": "1.0",
+            "BUILD_TYPE": "Validated",
+            "IMAGE_REF": REFERENCE,
+        }
+    )
+    placeholder = steps["use-manifest-artifact"]["args"][1]
+    assert placeholder == steps["create-and-attach"]["args"][1]
+
+    def run_script(step):
+        return subprocess.run(
+            ["bash", "-c", step["args"][0], placeholder, *manifest_uris],
+            capture_output=True,
+            text=True,
+            env=environment,
+            check=True,
+        )
+
+    restore = run_script(steps["use-manifest-artifact"])
+    if manifest_uris:
+        assert json.loads(use_log.read_text())["argv"] == [
+            "use",
+            f"{manifest_uris[0]}=/var/workdir/manifest",
+        ]
+        if len(manifest_uris) > 1:
+            assert "2 manifest artifacts" in restore.stderr
+    else:
+        assert not use_log.exists()
+        assert "skipping restore" in restore.stdout
+
+    run_script(steps["create-and-attach"])
+    argv = json.loads(cli_log.read_text())["argv"]
+    expected = [
+        "--package=demo",
+        "--version=1.0",
+        "--computed-version=1.0",
+        "--build-type=Validated",
+        "--source-dir=/var/workdir/source",
+        f"--image-ref={REFERENCE}",
+        "--workdir=/var/workdir",
+        "--results-dir=/tekton/results",
+        "--ca-bundle=/mnt/trusted-ca/ca-bundle.crt",
+    ]
+    if manifest_uris:
+        expected += [
+            f"--manifest-artifact={manifest_uris[0]}",
+            "--manifest-path=/var/workdir/manifest/build-manifest.json",
+        ]
+    assert argv == expected
